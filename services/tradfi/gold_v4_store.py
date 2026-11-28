@@ -5,8 +5,23 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from services.tradfi.gold_v4 import pattern, evaluate
 
+def regime(conn, ts):
+    values=[]
+    for hours,n,threshold in [(24,5,.01),(4,6,.005)]:
+        boundary=ts.replace(hour=(ts.hour//hours)*hours,minute=0,second=0,microsecond=0)
+        start=boundary-timedelta(hours=hours*n)
+        rows=conn.execute("""SELECT bar_ts,open,close FROM tradfi_gold_m1_bars
+            WHERE source_symbol='XAU-USDT-SWAP' AND bar_ts >= %s AND bar_ts < %s
+            ORDER BY bar_ts""",(start,boundary)).fetchall()
+        if len(rows)!=hours*n*60 or any(r["bar_ts"]!=start+timedelta(minutes=i) for i,r in enumerate(rows)):
+            return "UNKNOWN"
+        change=rows[-1]["close"]/rows[0]["open"]-1
+        values.append(1 if change>=threshold else -1 if change<=-threshold else 0)
+    return {(1,1):"BULLISH_ALIGNED",(-1,-1):"BEARISH_ALIGNED",(1,-1):"BULLISH_PULLBACK",(-1,1):"BEARISH_PULLBACK"}.get(tuple(values),"MIXED_NEUTRAL")
+
 def advance(now, reference_price):
     with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as conn:
+        conn.execute("SET TIME ZONE 'UTC'")
         conn.execute("SELECT pg_advisory_xact_lock(hashtext('gold-v4'))")
         conn.execute("""CREATE TABLE IF NOT EXISTS tradfi_gold_v4_state (
             alert_id bigint PRIMARY KEY REFERENCES tradfi_gold_alerts(id),
@@ -39,6 +54,9 @@ def advance(now, reference_price):
                 WHERE source_symbol='XAU-USDT-SWAP' AND bar_ts >= %s AND bar_closed_at <= %s ORDER BY bar_ts""",(first,min(now,horizon))).fetchall()
             r=evaluate(a["direction"],a["price"],risk,first,horizon,bars,now)
             serial={k:v.isoformat() if hasattr(v,"isoformat") else v for k,v in r.items()}
+            serial["market_regime"]=a["result"].get("market_regime") or regime(conn,a["ts"])
+            serial["engine_version"]="gold_engine_v4"
+            serial["outcome_version"]="gold_outcome_v2"
             conn.execute("UPDATE tradfi_gold_v4_state SET status=%s,result=%s WHERE alert_id=%s",(r["status"],Jsonb(serial),a["alert_id"]))
             candidates.append((a,r))
         for a,r in sorted(candidates, key=lambda pair: (pair[1].get('entry_ts', now),pair[0]['alert_id'])):
