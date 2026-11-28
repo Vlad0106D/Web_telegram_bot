@@ -23,3 +23,15 @@ def test_missing_history():
     t=datetime(2026,1,1,tzinfo=timezone.utc)
     h=t+timedelta(hours=12)
     assert evaluate("SHORT",100,1,t,h,[],h)["status"]=="unscorable"
+
+
+def test_account_overlap():
+    from services.tradfi.gold_v4_account import simulate
+    rows=[dict(alert_id=1,entry_ts=1,exit_ts=3,net_r=2),
+          dict(alert_id=2,entry_ts=3,exit_ts=4,net_r=3),
+          dict(alert_id=3,entry_ts=4,exit_ts=5,net_r=-1)]
+    r=simulate(rows)
+    assert r["trades"]==[1,3]
+    assert r["skipped"]==[2]
+    assert r["equity"]==pytest.approx(100.98)
+    assert r["drawdown"]==pytest.approx(.01)
