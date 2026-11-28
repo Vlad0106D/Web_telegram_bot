@@ -48,8 +48,7 @@ def advance(now, reference_price, notify=True):
             AND NOT EXISTS (SELECT 1 FROM tradfi_gold_v4_state s WHERE s.alert_id=a.id)
             ORDER BY a.id""").fetchall():
             p = pattern(a["direction"], a["entry_score"], a["payload_json"])
-            if p:
-                conn.execute("INSERT INTO tradfi_gold_v4_state(alert_id,pattern) VALUES (%s,%s) ON CONFLICT DO NOTHING",(a["id"],p))
+            conn.execute("INSERT INTO tradfi_gold_v4_state(alert_id,pattern,status) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(a["id"],p or "rejected","waiting" if p else "filtered"))
         messages=[]
         candidates=[]
         for a in conn.execute("""SELECT s.*,a.ts,a.price,a.direction,a.entry_score,a.payload_json
@@ -96,3 +95,11 @@ def advance(now, reference_price, notify=True):
 def mark_notified(alert_id, now):
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         conn.execute("UPDATE tradfi_gold_v4_state SET notified_at=%s WHERE alert_id=%s",(now,alert_id))
+
+
+def account_report():
+    from services.tradfi.gold_v4_account import simulate
+    with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as conn:
+        rows=conn.execute("""SELECT alert_id,result FROM tradfi_gold_v4_state
+            WHERE pattern='p4c_short_v1' AND result ? 'entry_ts'""").fetchall()
+    return simulate([dict(row["result"],alert_id=row["alert_id"]) for row in rows])
