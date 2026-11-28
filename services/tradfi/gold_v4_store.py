@@ -28,6 +28,7 @@ def advance(now, reference_price):
             if p:
                 conn.execute("INSERT INTO tradfi_gold_v4_state(alert_id,pattern) VALUES (%s,%s) ON CONFLICT DO NOTHING",(a["id"],p))
         messages=[]
+        candidates=[]
         for a in conn.execute("""SELECT s.*,a.ts,a.price,a.direction,a.entry_score,a.payload_json
             FROM tradfi_gold_v4_state s JOIN tradfi_gold_alerts a ON a.id=s.alert_id
             WHERE s.status IN ('waiting','confirmed','open') ORDER BY a.ts,a.id""").fetchall():
@@ -39,7 +40,17 @@ def advance(now, reference_price):
             r=evaluate(a["direction"],a["price"],risk,first,horizon,bars,now)
             serial={k:v.isoformat() if hasattr(v,"isoformat") else v for k,v in r.items()}
             conn.execute("UPDATE tradfi_gold_v4_state SET status=%s,result=%s WHERE alert_id=%s",(r["status"],Jsonb(serial),a["alert_id"]))
+            candidates.append((a,r))
+        for a,r in sorted(candidates, key=lambda pair: (pair[1].get('entry_ts', now),pair[0]['alert_id'])):
             if r["status"]=="open" and not a["notified_at"] and now-r["entry_ts"] <= timedelta(minutes=3):
+                if a["direction"] == "SHORT":
+                    busy = conn.execute("""SELECT 1 FROM tradfi_gold_v4_state
+                        WHERE pattern='p4c_short_v1' AND notified_at IS NOT NULL
+                        AND alert_id<>%s AND (status IN ('open','confirmed','waiting')
+                        OR (result->>'exit_ts')::timestamptz >= %s)
+                        LIMIT 1""",(a["alert_id"],r["entry_ts"])).fetchone()
+                    if busy:
+                        continue
                 # Claim before delivery: at-most-once, possible loss on send failure.
                 mode="BETA — экспериментальный сигнал" if a["direction"]=="LONG" else "STANDARD — исследовательский кандидат"
                 conn.execute("UPDATE tradfi_gold_v4_state SET notified_at=%s WHERE alert_id=%s", (now,a["alert_id"]))
