@@ -40,7 +40,9 @@ def advance(now, reference_price):
             serial={k:v.isoformat() if hasattr(v,"isoformat") else v for k,v in r.items()}
             conn.execute("UPDATE tradfi_gold_v4_state SET status=%s,result=%s WHERE alert_id=%s",(r["status"],Jsonb(serial),a["alert_id"]))
             if r["status"]=="open" and not a["notified_at"] and now-r["entry_ts"] <= timedelta(minutes=3):
+                # Claim before delivery: at-most-once, possible loss on send failure.
                 mode="BETA — экспериментальный сигнал" if a["direction"]=="LONG" else "STANDARD — исследовательский кандидат"
+                conn.execute("UPDATE tradfi_gold_v4_state SET notified_at=%s WHERE alert_id=%s", (now,a["alert_id"]))
                 messages.append((a["alert_id"], f"🥇 GOLD V4 | {a['direction']} | {mode}\nScore: {a['entry_score']}/100\nРасчётный вход OKX: {r['entry_price']:.2f}\nТекущая цена OKX: {reference_price:.2f}\nSL: {r['stop']:.2f} | TP: {r['target']:.2f}\nRR 1:3 до расходов. Сверить Bybit. Не автоматическая сделка."))
         return messages
 
