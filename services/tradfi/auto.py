@@ -12,6 +12,9 @@ from telegram.ext import Application
 
 from services.tradfi.gold_engine import GoldDataError, assess_gold_now
 from services.tradfi.gold_outcomes import persist_gold_outcomes
+from services.tradfi.gold_v4_store import advance, mark_notified
+
+V4_ENABLED = os.getenv('TRADFI_GOLD_V4_ENABLED', '0') == '1'
 
 log = logging.getLogger(__name__)
 INTERVAL = max(60, int(os.getenv("TRADFI_GOLD_INTERVAL_SEC", "60")))
@@ -474,7 +477,8 @@ async def gold_auto_tick(app: Application) -> None:
             except Exception:
                 log.exception("TradFi gold persistent alert dedup failed")
         if kind and _chat_id() and not already_sent:
-            await app.bot.send_message(chat_id=_chat_id(), text=render_alert(kind, assessment))
+            if not (V4_ENABLED and kind == 'ENTRY_CONFIRMED'):
+                await app.bot.send_message(chat_id=_chat_id(), text=render_alert(kind, assessment))
             try:
                 await asyncio.to_thread(persist_alert, kind, alert_assessment)
             except Exception:
@@ -490,6 +494,12 @@ async def gold_auto_tick(app: Application) -> None:
             )
             if any(outcome_stats.values()):
                 log.info("TradFi gold outcomes: %s", outcome_stats)
+            if V4_ENABLED:
+                messages = await asyncio.to_thread(advance, assessment["now"], assessment["price"])
+                for alert_id, message in messages:
+                    if _chat_id():
+                        await app.bot.send_message(chat_id=_chat_id(), text=message)
+                        await asyncio.to_thread(mark_notified, alert_id, datetime.now(timezone.utc))
         except Exception:
             log.exception("TradFi gold outcome processing failed")
     except GoldDataError as exc:
