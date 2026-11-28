@@ -1,0 +1,49 @@
+import os
+from datetime import timedelta
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from services.tradfi.gold_v4 import pattern, evaluate
+
+def advance(now, reference_price):
+    with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('gold-v4'))")
+        conn.execute("""CREATE TABLE IF NOT EXISTS tradfi_gold_v4_state (
+            alert_id bigint PRIMARY KEY REFERENCES tradfi_gold_alerts(id),
+            pattern text NOT NULL, status text NOT NULL DEFAULT 'waiting',
+            result jsonb NOT NULL DEFAULT '{}'::jsonb,
+            notified_at timestamptz, created_at timestamptz DEFAULT now()
+        )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS tradfi_gold_v4_config (
+            id integer PRIMARY KEY, started_at timestamptz NOT NULL
+        )""")
+        conn.execute("INSERT INTO tradfi_gold_v4_config VALUES (1,%s) ON CONFLICT DO NOTHING", (now,))
+        for a in conn.execute("""SELECT a.* FROM tradfi_gold_alerts a
+            WHERE a.alert_type='ENTRY_CONFIRMED'
+            AND a.ts >= (SELECT started_at FROM tradfi_gold_v4_config WHERE id=1)
+            AND a.payload_json->>'engine_version'='gold_engine_v3'
+            AND NOT EXISTS (SELECT 1 FROM tradfi_gold_v4_state s WHERE s.alert_id=a.id)
+            ORDER BY a.id""").fetchall():
+            p = pattern(a["direction"], a["entry_score"], a["payload_json"])
+            if p:
+                conn.execute("INSERT INTO tradfi_gold_v4_state(alert_id,pattern) VALUES (%s,%s) ON CONFLICT DO NOTHING",(a["id"],p))
+        messages=[]
+        for a in conn.execute("""SELECT s.*,a.ts,a.price,a.direction,a.entry_score,a.payload_json
+            FROM tradfi_gold_v4_state s JOIN tradfi_gold_alerts a ON a.id=s.alert_id
+            WHERE s.status IN ('waiting','confirmed','open') ORDER BY a.ts,a.id""").fetchall():
+            first=a["ts"].replace(second=0,microsecond=0)+timedelta(minutes=1)
+            horizon=a["ts"]+timedelta(hours=12)
+            risk=abs(a["price"]-float(a["payload_json"]["stop"]))
+            bars=conn.execute("""SELECT * FROM tradfi_gold_m1_bars
+                WHERE source_symbol='XAU-USDT-SWAP' AND bar_ts >= %s AND bar_closed_at <= %s ORDER BY bar_ts""",(first,min(now,horizon))).fetchall()
+            r=evaluate(a["direction"],a["price"],risk,first,horizon,bars,now)
+            serial={k:v.isoformat() if hasattr(v,"isoformat") else v for k,v in r.items()}
+            conn.execute("UPDATE tradfi_gold_v4_state SET status=%s,result=%s WHERE alert_id=%s",(r["status"],Jsonb(serial),a["alert_id"]))
+            if r["status"]=="open" and not a["notified_at"] and now-r["entry_ts"] <= timedelta(minutes=3):
+                mode="BETA — экспериментальный сигнал" if a["direction"]=="LONG" else "STANDARD — исследовательский кандидат"
+                messages.append((a["alert_id"], f"🥇 GOLD V4 | {a['direction']} | {mode}\nScore: {a['entry_score']}/100\nРасчётный вход OKX: {r['entry_price']:.2f}\nТекущая цена OKX: {reference_price:.2f}\nSL: {r['stop']:.2f} | TP: {r['target']:.2f}\nRR 1:3 до расходов. Сверить Bybit. Не автоматическая сделка."))
+        return messages
+
+def mark_notified(alert_id, now):
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        conn.execute("UPDATE tradfi_gold_v4_state SET notified_at=%s WHERE alert_id=%s",(now,alert_id))
