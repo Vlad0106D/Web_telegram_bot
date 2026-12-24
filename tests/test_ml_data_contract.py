@@ -66,3 +66,17 @@ def test_real_neon_history():
         assert observed_metrics(rows[i]["meta_json"],cutoff)["open_interest"] is None
         assert result["open_interest"] is not None
         assert result["funding_rate"] is not None
+
+def test_audit_gate():
+    import pytest
+    from services.mm.ml_data_contract import validate_feature_columns, research_quality
+    for name in ("deriv_score","action_long_score","action_short_score","bias"):
+        with pytest.raises(ValueError):
+            validate_feature_columns(["adx",name])
+    validate_feature_columns(["adx","funding_rate","open_interest"])
+    rows=bars(3)
+    rows[1]["meta_json"]={"candle_confirmed":True}
+    rows[2]["meta_json"]={"candle_confirmed":False}
+    cutoff=T+timedelta(hours=3)
+    assert len(closed_context(rows,"H1",cutoff))==2
+    assert research_quality(rows,cutoff)["legacy_confirmation_unknown"]==1
