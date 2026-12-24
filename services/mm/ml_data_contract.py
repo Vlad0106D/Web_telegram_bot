@@ -44,8 +44,18 @@ def research_features(rows, as_of):
         raise ValueError("duplicate candles")
     if any(b["ts"]-a["ts"]!=timedelta(hours=1) for a,b in zip(bars,bars[1:])):
         raise ValueError("missing candles")
-    return {"adx":adx(bars), "funding_rate":None, "open_interest":None,
-            "deriv_score":None, "action_score":None}
+    metrics={"funding_rate":None,"open_interest":None}
+    # Search by actual availability, not candle association.
+    candidates=sorted((r.get("meta_json") or {} for r in bars),
+                      key=lambda m: float(m.get("metrics_fetched_at_ms") or 0),reverse=True)
+    for meta in candidates:
+        values=observed_metrics(meta,as_of)
+        for key in metrics:
+            if metrics[key] is None and values[key] is not None:
+                metrics[key]=values[key]
+        if all(v is not None for v in metrics.values()):
+            break
+    return {"adx":adx(bars), **metrics, "deriv_score":None, "action_score":None}
 
 def observed_metrics(meta, as_of, max_age=timedelta(hours=2)):
     """Use collection time AND exchange OI timestamp; funding time is settlement."""
