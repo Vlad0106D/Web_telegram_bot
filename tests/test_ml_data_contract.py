@@ -106,3 +106,24 @@ def test_reconstructed_scores_prefix():
     assert result==reconstruct_scores(rows[:31],cutoff)
     assert all(r["ml_action_long_score"] is None for r in result)
     assert all(r["ml_action_short_score"] is None for r in result)
+
+def test_extended_neon_scores():
+    import json
+    from pathlib import Path
+    from services.mm.ml_score_replay import reconstruct_scores
+    from services.mm.validation_replay import replay_range_states
+    rows=json.loads((Path(__file__).parent/"fixtures/ml01_extended_history.json").read_text())
+    for row in rows:
+        row["ts"]=datetime.fromisoformat(row["ts"].replace("Z","+00:00"))
+        for k in ("open","high","low","close"):
+            row[k]=float(row[k])
+    rows.sort(key=lambda r:r["ts"])
+    context={"events":{"H1":[],"H4":[],"D1":[]},"timestamps":{"H4":[],"D1":[]},
+             "snapshots":{"H4":[],"D1":[]},"zones":{"H4":{},"D1":{}},
+             "ranges":{"H1":replay_range_states(rows,tf="H1")}}
+    cutoff=rows[-1]["ts"]+timedelta(hours=1)
+    result=reconstruct_scores(rows,cutoff,context)
+    assert len(result)==400
+    assert sum(r["ml_deriv_score"] is not None for r in result)>0
+    assert any(r["ml_action_long_score"]>0 or r["ml_action_short_score"]>0 for r in result)
+    assert result[:350]==reconstruct_scores(rows[:350],rows[349]["ts"]+timedelta(hours=1),context)
