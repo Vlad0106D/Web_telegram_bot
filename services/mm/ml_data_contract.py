@@ -9,7 +9,11 @@ def closed_context(rows, tf, as_of):
 
 def derivative_asof(value, observed_at, as_of, max_age=timedelta(hours=1)):
     """Require actual observation timestamp, not scheduled funding settlement."""
-    if value is None or observed_at is None or not isfinite(float(value)):
+    try:
+        value=float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if observed_at is None or not isfinite(value):
         return None
     age = as_of - observed_at
     return float(value) if timedelta(0) <= age <= max_age else None
@@ -47,7 +51,7 @@ def research_features(rows, as_of):
     metrics={"funding_rate":None,"open_interest":None}
     # Search by actual availability, not candle association.
     candidates=sorted((r.get("meta_json") or {} for r in bars),
-                      key=lambda m: float(m.get("metrics_fetched_at_ms") or 0),reverse=True)
+                      key=_collection_order,reverse=True)
     for meta in candidates:
         values=observed_metrics(meta,as_of)
         for key in metrics:
@@ -74,3 +78,19 @@ def observed_metrics(meta, as_of, max_age=timedelta(hours=2)):
     return {"funding_rate":derivative_asof(funding.get("funding_rate"),fetched,as_of,max_age),
             "open_interest":derivative_asof(oi.get("open_interest"),observed,as_of,max_age)
             if observed is not None and observed<=fetched else None}
+
+def _collection_order(meta):
+    try:
+        value=float(meta.get("metrics_fetched_at_ms"))
+        return value if isfinite(value) else -1
+    except (TypeError, ValueError, OverflowError):
+        return -1
+
+def load_research_features(conn, as_of):
+    """Single read-only entry point for both historical and live research.
+    Caller supplies a psycopg connection with dict_row.
+    """
+    rows=conn.execute("""SELECT ts,open,high,low,close,volume,meta_json
+        FROM mm_snapshots WHERE symbol='BTC-USDT' AND tf='H1'
+        AND ts <= %s - interval '1 hour' ORDER BY ts""",(as_of,)).fetchall()
+    return research_features(rows,as_of)
