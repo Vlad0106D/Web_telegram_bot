@@ -46,3 +46,21 @@ def research_features(rows, as_of):
         raise ValueError("missing candles")
     return {"adx":adx(bars), "funding_rate":None, "open_interest":None,
             "deriv_score":None, "action_score":None}
+
+def observed_metrics(meta, as_of, max_age=timedelta(hours=2)):
+    """Use collection time AND exchange OI timestamp; funding time is settlement."""
+    from datetime import datetime, timezone
+    def stamp(v):
+        try:
+            return datetime.fromtimestamp(float(v)/1000, tz=timezone.utc)
+        except (TypeError, ValueError, OverflowError, OSError):
+            return None
+    fetched=stamp(meta.get("metrics_fetched_at_ms"))
+    oi=meta.get("open_interest") or {}
+    funding=meta.get("funding") or {}
+    observed=stamp(oi.get("oi_ts_ms"))
+    if fetched is None or fetched>as_of or as_of-fetched>max_age:
+        return {"funding_rate":None,"open_interest":None}
+    return {"funding_rate":derivative_asof(funding.get("funding_rate"),fetched,as_of,max_age),
+            "open_interest":derivative_asof(oi.get("open_interest"),observed,as_of,max_age)
+            if observed is not None and observed<=fetched else None}
