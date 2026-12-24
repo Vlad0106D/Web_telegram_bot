@@ -50,3 +50,19 @@ def test_malformed_metrics():
     rows=bars(30)
     rows[-1]["meta_json"]={"metrics_fetched_at_ms":"invalid"}
     assert research_features(rows,T+timedelta(hours=30))["open_interest"] is None
+
+def test_real_neon_history():
+    import json
+    from pathlib import Path
+    from services.mm.ml_data_contract import observed_metrics
+    rows=json.loads((Path(__file__).parent/"fixtures/ml01_neon_history.json").read_text())
+    for row in rows:
+        row["ts"]=datetime.fromisoformat(row["ts"].replace("Z","+00:00"))
+    for i in range(28,len(rows)):
+        cutoff=rows[i]["ts"]+timedelta(hours=1)
+        result=research_features(rows,cutoff)
+        assert result==research_features(rows[:i+1],cutoff)
+        assert 0<=result["adx"]<=100
+        assert observed_metrics(rows[i]["meta_json"],cutoff)["open_interest"] is None
+        assert result["open_interest"] is not None
+        assert result["funding_rate"] is not None
