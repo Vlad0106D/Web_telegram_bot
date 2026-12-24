@@ -5,7 +5,8 @@ from math import isfinite
 TF = {"H1": 1, "H4": 4, "D1": 24, "W1": 168}
 
 def closed_context(rows, tf, as_of):
-    return [r for r in rows if r["ts"] + timedelta(hours=TF[tf]) <= as_of]
+    return [r for r in rows if r["ts"] + timedelta(hours=TF[tf]) <= as_of
+            and (r.get("meta_json") or {}).get("candle_confirmed") is not False]
 
 def derivative_asof(value, observed_at, as_of, max_age=timedelta(hours=1)):
     """Require actual observation timestamp, not scheduled funding settlement."""
@@ -60,6 +61,29 @@ def research_features(rows, as_of):
         if all(v is not None for v in metrics.values()):
             break
     return {"adx":adx(bars), **metrics, "deriv_score":None, "action_score":None}
+
+# Legacy outcome-trained scores are not admissible until independently
+# reconstructed and validated. Never silently substitute a new score.
+RESEARCH_CONTRACT_VERSION = "ml_causal_v1"
+QUARANTINED_FEATURES = frozenset({
+    "deriv_score", "action_score", "action_long_score", "action_short_score",
+    "bias", "entry_score", "edge_score"
+})
+
+def validate_feature_columns(columns):
+    forbidden = QUARANTINED_FEATURES.intersection(columns)
+    if forbidden:
+        raise ValueError("Unverified legacy features: " + ", ".join(sorted(forbidden)))
+
+def research_quality(rows, as_of):
+    bars=closed_context(rows,"H1",as_of)
+    return {"contract":RESEARCH_CONTRACT_VERSION,
+            "legacy_confirmation_unknown":sum(
+                (r.get("meta_json") or {}).get("candle_confirmed") is None for r in bars),
+            "confirmed":sum(
+                (r.get("meta_json") or {}).get("candle_confirmed") is True for r in bars),
+            "quarantined":sorted(QUARANTINED_FEATURES)}
+
 
 def observed_metrics(meta, as_of, max_age=timedelta(hours=2)):
     """Use collection time AND exchange OI timestamp; funding time is settlement."""
