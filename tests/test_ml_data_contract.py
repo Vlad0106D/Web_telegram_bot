@@ -33,3 +33,20 @@ def test_late_metrics():
     assert result["open_interest"]==123
     assert result["funding_rate"]==.001
     assert result["deriv_score"] is None
+
+def test_shared_database_entry():
+    from services.mm.ml_data_contract import load_research_features
+    class Conn:
+        def execute(self,sql,params):
+            assert "SELECT" in sql and "interval '1 hour'" in sql
+            assert params==(T+timedelta(hours=30),)
+            return self
+        def fetchall(self):
+            return bars(30)
+    cutoff=T+timedelta(hours=30)
+    assert load_research_features(Conn(),cutoff)==research_features(bars(60),cutoff)
+
+def test_malformed_metrics():
+    rows=bars(30)
+    rows[-1]["meta_json"]={"metrics_fetched_at_ms":"invalid"}
+    assert research_features(rows,T+timedelta(hours=30))["open_interest"] is None
