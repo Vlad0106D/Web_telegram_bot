@@ -19,3 +19,17 @@ def test_asof():
     assert derivative_asof(1,None,cutoff) is None
     assert derivative_asof(1,cutoff,cutoff)==1
     assert derivative_asof(1,cutoff-timedelta(hours=2),cutoff) is None
+
+def test_late_metrics():
+    cutoff=T+timedelta(hours=30)
+    rows=bars(30)
+    def meta(t,oi):
+        ms=t.timestamp()*1000
+        return {"metrics_fetched_at_ms":ms,"open_interest":{"oi_ts_ms":ms,"open_interest":oi},
+                "funding":{"funding_rate":.001,"funding_time_ms":ms+86400000}}
+    rows[-1]["meta_json"]=meta(cutoff+timedelta(minutes=59),999)
+    rows[-2]["meta_json"]=meta(cutoff-timedelta(minutes=1),123)
+    result=research_features(rows,cutoff)
+    assert result["open_interest"]==123
+    assert result["funding_rate"]==.001
+    assert result["deriv_score"] is None
