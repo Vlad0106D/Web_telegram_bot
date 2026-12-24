@@ -6,7 +6,7 @@ from services.mm.scenario_replay import _bucket, _quantile, _score_from_stats
 from services.mm.scenario_engine import build_scenario
 from services.mm.zone_engine import Candle, replay_zone_states
 
-def reconstruct_scores(rows, as_of):
+def reconstruct_scores(rows, as_of, context=None):
     bars=sorted(closed_context(rows,"H1",as_of),key=lambda r:r["ts"])
     if not bars:
         return []
@@ -39,7 +39,17 @@ def reconstruct_scores(rows, as_of):
         active,events=zones[r["ts"]]
         scenario=build_scenario(symbol="BTC-USDT",tf="H1",ts=r["ts"],price=float(r["close"]),
             zones=active,events=events,deriv_note="ML causal replay",deriv_score=score)
+        if context is not None:
+            from services.mm.validation_replay import enrich_historical_action
+            enrich_historical_action(scenario,context)
         result.append({"event_ts":r["ts"],"available_ts":cutoff,"ml_deriv_score":score,
-            "ml_action_long_score":scenario.action_long_score,
-            "ml_action_short_score":scenario.action_short_score})
+            "ml_action_long_score":scenario.action_long_score if context is not None else None,
+            "ml_action_short_score":scenario.action_short_score if context is not None else None})
     return result
+
+def load_reconstructed_scores(conn, as_of):
+    from services.mm.validation_replay import _load_replay_context
+    rows=conn.execute("""SELECT ts,open,high,low,close,meta_json FROM mm_snapshots
+        WHERE symbol='BTC-USDT' AND tf='H1' AND ts<=%s-interval '1 hour'
+        ORDER BY ts""",(as_of,)).fetchall()
+    return reconstruct_scores(rows,as_of,_load_replay_context(conn))
