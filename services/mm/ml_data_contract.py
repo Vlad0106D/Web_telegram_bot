@@ -118,3 +118,30 @@ def load_research_features(conn, as_of):
         FROM mm_snapshots WHERE symbol='BTC-USDT' AND tf='H1'
         AND ts <= %s - interval '1 hour' ORDER BY ts""",(as_of,)).fetchall()
     return research_features(rows,as_of)
+
+def causal_derivative_features(rows, as_of):
+    """Outcome-independent replacement inputs; preserve original scores separately."""
+    bars=sorted(closed_context(rows,"H1",as_of),key=lambda r:r["ts"])
+    def latest(cutoff):
+        candidates=sorted((r.get("meta_json") or {} for r in bars
+                           if r["ts"]+timedelta(hours=1)<=cutoff),
+                          key=_collection_order,reverse=True)
+        for meta in candidates:
+            v=observed_metrics(meta,cutoff)
+            if v["open_interest"] is not None:
+                return v["open_interest"]
+        return None
+    oi=latest(as_of)
+    prev=latest(as_of-timedelta(hours=1))
+    return {"oi_delta":oi-prev if oi is not None and prev is not None else None,
+            "oi_change_pct":100*(oi/prev-1) if oi is not None and prev and prev>0 else None}
+
+def archived_live_scores(conn, as_of):
+    """Archive-only original scores, with actual availability; never use replay rows."""
+    return conn.execute("""SELECT f.event_ts,f.available_ts,f.feature_set_version,
+        f.deriv_score,f.action_long_score,f.action_short_score,f.bias
+        FROM mm_features f JOIN mm_snapshots s ON s.id=f.snapshot_id
+        WHERE s.symbol='BTC-USDT' AND s.tf='H1' AND f.origin='live'
+        AND f.feature_set_version='market_context_v7'
+        AND f.available_ts<=%s AND f.bar_closed_at<=%s
+        ORDER BY f.event_ts DESC,f.available_ts DESC LIMIT 1""",(as_of,as_of)).fetchone()
