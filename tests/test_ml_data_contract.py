@@ -80,3 +80,14 @@ def test_audit_gate():
     cutoff=T+timedelta(hours=3)
     assert len(closed_context(rows,"H1",cutoff))==2
     assert research_quality(rows,cutoff)["legacy_confirmation_unknown"]==1
+
+def test_causal_oi_change():
+    from services.mm.ml_data_contract import causal_derivative_features
+    rows=bars(30)
+    cutoff=T+timedelta(hours=30)
+    for i,oi in [(27,100),(28,110),(29,999)]:
+        stamp=(rows[i]["ts"]+timedelta(hours=2)-timedelta(seconds=1)).timestamp()*1000
+        rows[i]["meta_json"]={"metrics_fetched_at_ms":stamp,"open_interest":{"oi_ts_ms":stamp,"open_interest":oi}}
+    result=causal_derivative_features(rows,cutoff)
+    assert result["oi_delta"]==10
+    assert abs(result["oi_change_pct"]-10)<1e-9
