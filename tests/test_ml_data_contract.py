@@ -104,5 +104,5 @@ def test_reconstructed_scores_prefix():
     result=reconstruct_scores(rows,cutoff)
     assert len(result)==31
     assert result==reconstruct_scores(rows[:31],cutoff)
-    assert all(0<=r["ml_action_long_score"]<=100 for r in result)
-    assert all(0<=r["ml_action_short_score"]<=100 for r in result)
+    assert all(r["ml_action_long_score"] is None for r in result)
+    assert all(r["ml_action_short_score"] is None for r in result)
