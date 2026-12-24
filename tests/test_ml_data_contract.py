@@ -91,3 +91,18 @@ def test_causal_oi_change():
     result=causal_derivative_features(rows,cutoff)
     assert result["oi_delta"]==10
     assert abs(result["oi_change_pct"]-10)<1e-9
+
+def test_reconstructed_scores_prefix():
+    import json
+    from pathlib import Path
+    from services.mm.ml_score_replay import reconstruct_scores
+    rows=json.loads((Path(__file__).parent/"fixtures/ml01_neon_history.json").read_text())
+    for row in rows:
+        row["ts"]=datetime.fromisoformat(row["ts"].replace("Z","+00:00"))
+        row["open"]=row["close"]
+    cutoff=rows[30]["ts"]+timedelta(hours=1)
+    result=reconstruct_scores(rows,cutoff)
+    assert len(result)==31
+    assert result==reconstruct_scores(rows[:31],cutoff)
+    assert all(0<=r["ml_action_long_score"]<=100 for r in result)
+    assert all(0<=r["ml_action_short_score"]<=100 for r in result)
