@@ -1,0 +1,68 @@
+from datetime import datetime, timedelta, timezone
+from services.mm.ml_data_contract import adx, closed_context, derivative_asof, research_features
+
+T=datetime(2026,1,1,tzinfo=timezone.utc)
+def bars(n):
+    return [dict(ts=T+timedelta(hours=i),high=102+i,low=100+i,close=101+i) for i in range(n)]
+
+def test_adx():
+    assert adx(bars(27)) is None
+    assert adx(bars(28)) == 100
+    flat=[dict(high=1,low=1,close=1) for _ in range(40)]
+    assert adx(flat)==0
+
+def test_asof():
+    cutoff=T+timedelta(hours=30)
+    assert research_features(bars(30),cutoff)==research_features(bars(60),cutoff)
+    assert len(closed_context(bars(10),"H4",T+timedelta(hours=4)))==1
+    assert derivative_asof(1,cutoff+timedelta(seconds=1),cutoff) is None
+    assert derivative_asof(1,None,cutoff) is None
+    assert derivative_asof(1,cutoff,cutoff)==1
+    assert derivative_asof(1,cutoff-timedelta(hours=2),cutoff) is None
+
+def test_late_metrics():
+    cutoff=T+timedelta(hours=30)
+    rows=bars(30)
+    def meta(t,oi):
+        ms=t.timestamp()*1000
+        return {"metrics_fetched_at_ms":ms,"open_interest":{"oi_ts_ms":ms,"open_interest":oi},
+                "funding":{"funding_rate":.001,"funding_time_ms":ms+86400000}}
+    rows[-1]["meta_json"]=meta(cutoff+timedelta(minutes=59),999)
+    rows[-2]["meta_json"]=meta(cutoff-timedelta(minutes=1),123)
+    result=research_features(rows,cutoff)
+    assert result["open_interest"]==123
+    assert result["funding_rate"]==.001
+    assert result["deriv_score"] is None
+
+def test_shared_database_entry():
+    from services.mm.ml_data_contract import load_research_features
+    class Conn:
+        def execute(self,sql,params):
+            assert "SELECT" in sql and "interval '1 hour'" in sql
+            assert params==(T+timedelta(hours=30),)
+            return self
+        def fetchall(self):
+            return bars(30)
+    cutoff=T+timedelta(hours=30)
+    assert load_research_features(Conn(),cutoff)==research_features(bars(60),cutoff)
+
+def test_malformed_metrics():
+    rows=bars(30)
+    rows[-1]["meta_json"]={"metrics_fetched_at_ms":"invalid"}
+    assert research_features(rows,T+timedelta(hours=30))["open_interest"] is None
+
+def test_real_neon_history():
+    import json
+    from pathlib import Path
+    from services.mm.ml_data_contract import observed_metrics
+    rows=json.loads((Path(__file__).parent/"fixtures/ml01_neon_history.json").read_text())
+    for row in rows:
+        row["ts"]=datetime.fromisoformat(row["ts"].replace("Z","+00:00"))
+    for i in range(28,len(rows)):
+        cutoff=rows[i]["ts"]+timedelta(hours=1)
+        result=research_features(rows,cutoff)
+        assert result==research_features(rows[:i+1],cutoff)
+        assert 0<=result["adx"]<=100
+        assert observed_metrics(rows[i]["meta_json"],cutoff)["open_interest"] is None
+        assert result["open_interest"] is not None
+        assert result["funding_rate"] is not None
