@@ -103,3 +103,12 @@ def supervised_matrix(observations,horizon,as_of):
     return {"columns":COLUMNS,"X":[[r["features"][k] for k in COLUMNS] for r in selected],
             "y":[r["labels"][horizon]["direction"] for r in selected],
             "event_ts":[r["event_ts"] for r in selected]}
+
+def load_dataset(conn,as_of):
+    from services.mm.ml_score_replay import load_reconstructed_scores
+    snapshots={}
+    for tf,hours in (("H1",1),("H4",4),("D1",24),("W1",168)):
+        snapshots[tf]=conn.execute("""SELECT ts,open,high,low,close,volume,meta_json
+            FROM mm_snapshots WHERE symbol='BTC-USDT' AND tf=%s AND ts<=%s
+            ORDER BY ts""",(tf,as_of-timedelta(hours=hours))).fetchall()
+    return build_dataset(snapshots["H1"],load_reconstructed_scores(conn,as_of),as_of,snapshots)
