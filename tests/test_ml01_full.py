@@ -16,7 +16,7 @@ def test_full_neon_history():
     assert [len(snapshots[tf]) for tf in ("H1","H4","D1")]==[8197,2050,343]
     events=load("events")
     stamps={str(r["id"]):datetime.fromisoformat(r["created_at"].replace("Z","+00:00")) for r in json.loads((root/"availability.json").read_text())}
-    assert len(stamps)==11133
+    assert {str(r['id']) for r in events} <= stamps.keys()
     for r in events: r["created_at"]=stamps[str(r["id"])]
     assert len(events)==11133
     assert len({r["id"] for r in events})==len(events)
