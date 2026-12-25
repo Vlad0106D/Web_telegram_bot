@@ -12,7 +12,8 @@ TECH_COLUMNS=("rsi14","ema12_distance","ema26_distance","atr14_pct","bb_z20")
 MTF_COLUMNS=tuple(f"{tf.lower()}_{k}" for tf in ("H4","D1","W1") for k in ("return_1","range_pct","rsi14"))
 MM_STATES=('HOLDING','PENDING_ACCEPT_UP','PENDING_ACCEPT_DOWN','ACCEPT_UP','ACCEPT_DOWN')
 MM_COLUMNS=tuple('mm_'+s.lower() for s in MM_STATES)+('mm_range_unknown',)
-COLUMNS=PRICE_COLUMNS+FEATURE_COLUMNS+TECH_COLUMNS+MTF_COLUMNS+MM_COLUMNS
+EVENT_COLUMNS=('mm_pressure','mm_sweep','mm_reclaim','mm_accept','mm_event_unknown')
+COLUMNS=PRICE_COLUMNS+FEATURE_COLUMNS+TECH_COLUMNS+MTF_COLUMNS+MM_COLUMNS+EVENT_COLUMNS
 
 def technical(rows):
     closes=[float(r["close"]) for r in rows]
@@ -77,6 +78,9 @@ def build_dataset(bars,scores,as_of,mtf=None):
         state=score.get("mm_range_state")
         features.update({"mm_"+s.lower():int(state==s) for s in MM_STATES})
         features["mm_range_unknown"]=int(state not in MM_STATES)
+        event=str(score.get("mm_action_event") or "").lower()
+        features.update({"mm_"+k:int(k in event) for k in ("pressure","sweep","reclaim","accept")})
+        features["mm_event_unknown"]=int(not any(features[k] for k in EVENT_COLUMNS[:-1]))
         labels={}
         for h in HORIZONS:
             if i+h>=len(rows): labels[h]=None; continue
