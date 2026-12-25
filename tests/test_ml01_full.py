@@ -53,3 +53,17 @@ def test_full_neon_history():
     delayed=dict(context,events={tf:[dict(e,created_at=cutoff+timedelta(days=1)) for e in es] for tf,es in context["events"].items()})
     empty=dict(context,events={tf:[] for tf in context["events"]})
     assert reconstruct_scores(rows[:100],cutoff,delayed)==reconstruct_scores(rows[:100],cutoff,empty)
+
+    from services.mm.ml_dataset import build_dataset,supervised_matrix,HORIZONS,COLUMNS
+    weekly=load("w1")
+    assert len(weekly)==51
+    cutoff=rows[-1]["ts"]+timedelta(hours=1)
+    dataset=build_dataset(rows,result,cutoff,dict(snapshots,W1=weekly))
+    assert len(dataset)==8197
+    for h in HORIZONS:
+        matrix=supervised_matrix(dataset,h,cutoff)
+        assert len(matrix["X"])==8197-h
+        assert all(len(x)==len(COLUMNS) for x in matrix["X"])
+    early=rows[999]["ts"]+timedelta(hours=1)
+    prefix=build_dataset(rows[:1000],result[:1000],early,dict(snapshots,W1=weekly))
+    assert [r["features"] for r in prefix]==[r["features"] for r in dataset[:1000]]
