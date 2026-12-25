@@ -15,6 +15,9 @@ def test_full_neon_history():
     snapshots={tf:load(tf.lower()) for tf in ("H1","H4","D1")}
     assert [len(snapshots[tf]) for tf in ("H1","H4","D1")]==[8197,2050,343]
     events=load("events")
+    stamps={str(r["id"]):datetime.fromisoformat(r["created_at"].replace("Z","+00:00")) for r in json.loads((root/"availability.json").read_text())}
+    assert len(stamps)==11133
+    for r in events: r["created_at"]=stamps[str(r["id"])]
     assert len(events)==11133
     assert len({r["id"] for r in events})==len(events)
     for rows in snapshots.values():
@@ -38,3 +41,15 @@ def test_full_neon_history():
         assert min(values)>=0 and max(values)<=100 and len(set(values))>1
         print(key,len(values),min(values),max(values),sum(values)/len(values))
     assert result[:1000]==reconstruct_scores(rows[:1000],rows[999]["ts"]+timedelta(hours=1),context)
+
+    from services.mm.ml_training_inputs import training_matrix,FEATURE_COLUMNS
+    X=training_matrix(result)
+    assert len(X)==8197
+    for j,k in enumerate(FEATURE_COLUMNS):
+        assert all(x[j]==r[k] for x,r in zip(X,result))
+        assert sum(x[j] is not None for x in X)>7000
+    # Delaying every event beyond the cutoff must equal having no events.
+    cutoff=rows[99]["ts"]+timedelta(hours=1)
+    delayed=dict(context,events={tf:[dict(e,created_at=cutoff+timedelta(days=1)) for e in es] for tf,es in context["events"].items()})
+    empty=dict(context,events={tf:[] for tf in context["events"]})
+    assert reconstruct_scores(rows[:100],cutoff,delayed)==reconstruct_scores(rows[:100],cutoff,empty)
