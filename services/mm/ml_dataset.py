@@ -1,0 +1,51 @@
+"""ML-02: versioned BTC H1 observation contract, read-only."""
+from datetime import timedelta
+from math import isfinite
+from services.mm.ml_training_inputs import FEATURE_COLUMNS
+from services.mm.ml_data_contract import adx,validate_feature_columns
+
+VERSION="btc_ml_dataset_v1"
+HORIZONS=(1,4,12,24,48)
+PRICE_COLUMNS=("return_1h","return_4h","return_24h","range_pct","volume","adx")
+COLUMNS=PRICE_COLUMNS+FEATURE_COLUMNS
+
+def build_dataset(bars,scores,as_of):
+    validate_feature_columns(COLUMNS)
+    rows=sorted((r for r in bars if r["ts"]+timedelta(hours=1)<=as_of
+                 and (r.get("meta_json") or {}).get("candle_confirmed") is not False),key=lambda r:r["ts"])
+    if any(b["ts"]-a["ts"]!=timedelta(hours=1) for a,b in zip(rows,rows[1:])):
+        raise ValueError("Non-contiguous H1 history")
+    by_ts={r["event_ts"]:r for r in scores}
+    if len(by_ts)!=len(scores): raise ValueError("Duplicate score timestamps")
+    observations=[]
+    for i,r in enumerate(rows):
+        cutoff=r["ts"]+timedelta(hours=1)
+        price=float(r["close"])
+        if not isfinite(price) or price<=0: raise ValueError("Invalid close")
+        features={f"return_{h}h":price/float(rows[i-h]["close"])-1 if i>=h else None for h in (1,4,24)}
+        features.update(range_pct=(float(r["high"])-float(r["low"]))/price,
+                        volume=float(r["volume"]) if r.get("volume") is not None else None,
+                        adx=adx([{k:float(b[k]) for k in ("high","low","close")} for b in rows[max(0,i-119):i+1]]))
+        score=by_ts.get(r["ts"],{})
+        if score and score["available_ts"]>cutoff: raise ValueError("Future score")
+        features.update({k:score.get(k) for k in FEATURE_COLUMNS})
+        labels={}
+        for h in HORIZONS:
+            if i+h>=len(rows): labels[h]=None; continue
+            path=rows[i+1:i+h+1]
+            ret=float(path[-1]["close"])/price-1
+            labels[h]={"return":ret,"direction":int(ret>0)-int(ret<0),
+                       "mfe_long":max(float(b["high"]) for b in path)/price-1,
+                       "mae_long":min(float(b["low"]) for b in path)/price-1,
+                       "available_ts":path[-1]["ts"]+timedelta(hours=1)}
+        observations.append({"symbol":"BTC-USDT","version":VERSION,"event_ts":r["ts"],
+                             "available_ts":cutoff,"features":features,"labels":labels})
+    return observations
+
+def supervised_matrix(observations,horizon,as_of):
+    if horizon not in HORIZONS: raise ValueError("Unknown horizon")
+    selected=[r for r in observations if r["available_ts"]<=as_of and r["labels"][horizon] is not None
+              and r["labels"][horizon]["available_ts"]<=as_of]
+    return {"columns":COLUMNS,"X":[[r["features"][k] for k in COLUMNS] for r in selected],
+            "y":[r["labels"][horizon]["direction"] for r in selected],
+            "event_ts":[r["event_ts"] for r in selected]}
