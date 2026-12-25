@@ -28,6 +28,18 @@ def technical(rows):
     return dict(rsi14=rsi,ema12_distance=ema(12),ema26_distance=ema(26),atr14_pct=sum(tr)/14/p if len(tr)==14 else None,bb_z20=(p-mean)/sd if len(window)==20 and sd else None)
 
 
+def execution_label(path,atr,side):
+    if not path or atr is None or atr<=0: return None
+    entry=float(path[0]["open"]); stop=entry-side*atr; target=entry+side*1.5*atr
+    for b in path:
+        o,h,l=map(float,(b["open"],b["high"],b["low"]))
+        adverse=l<=stop if side==1 else h>=stop
+        favorable=h>=target if side==1 else l<=target
+        if side*(o-stop)<=0: return {"status":"sl","r":side*(o-entry)/atr}
+        if adverse: return {"status":"ambiguous_sl" if favorable else "sl","r":-1.0}
+        if favorable: return {"status":"tp","r":1.5}
+    return {"status":"timeout","r":side*(float(path[-1]["close"])-entry)/atr}
+
 def build_dataset(bars,scores,as_of,mtf=None):
     validate_feature_columns(COLUMNS)
     rows=sorted((r for r in bars if r["ts"]+timedelta(hours=1)<=as_of
@@ -68,7 +80,9 @@ def build_dataset(bars,scores,as_of,mtf=None):
             labels[h]={"return":ret,"direction":int(ret>0)-int(ret<0),
                        "mfe_long":max(float(b["high"]) for b in path)/price-1,
                        "mae_long":min(float(b["low"]) for b in path)/price-1,
-                       "available_ts":path[-1]["ts"]+timedelta(hours=1)}
+                       "available_ts":path[-1]["ts"]+timedelta(hours=1),
+                       "long_execution":execution_label(path,features["atr14_pct"]*price if features["atr14_pct"] is not None else None,1),
+                       "short_execution":execution_label(path,features["atr14_pct"]*price if features["atr14_pct"] is not None else None,-1)}
         observations.append({"symbol":"BTC-USDT","version":VERSION,"event_ts":r["ts"],
                              "available_ts":cutoff,"features":features,"labels":labels})
     return observations
