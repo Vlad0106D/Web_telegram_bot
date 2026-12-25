@@ -10,7 +10,9 @@ HORIZONS=(1,4,12,24,48)
 PRICE_COLUMNS=("return_1h","return_4h","return_24h","range_pct","volume","adx")
 TECH_COLUMNS=("rsi14","ema12_distance","ema26_distance","atr14_pct","bb_z20")
 MTF_COLUMNS=tuple(f"{tf.lower()}_{k}" for tf in ("H4","D1","W1") for k in ("return_1","range_pct","rsi14"))
-COLUMNS=PRICE_COLUMNS+FEATURE_COLUMNS+TECH_COLUMNS+MTF_COLUMNS
+MM_STATES=('HOLDING','PENDING_ACCEPT_UP','PENDING_ACCEPT_DOWN','ACCEPT_UP','ACCEPT_DOWN')
+MM_COLUMNS=tuple('mm_'+s.lower() for s in MM_STATES)+('mm_range_unknown',)
+COLUMNS=PRICE_COLUMNS+FEATURE_COLUMNS+TECH_COLUMNS+MTF_COLUMNS+MM_COLUMNS
 
 def technical(rows):
     closes=[float(r["close"]) for r in rows]
@@ -72,6 +74,9 @@ def build_dataset(bars,scores,as_of,mtf=None):
                 bar=history[j]; close=float(bar["close"])
                 values=(close/float(history[j-1]["close"])-1 if j>0 else None,(float(bar["high"])-float(bar["low"]))/close,technical(history[max(0,j-119):j+1])["rsi14"])
             features.update({f"{tf.lower()}_{k}":v for k,v in zip(("return_1","range_pct","rsi14"),values)})
+        state=score.get("mm_range_state")
+        features.update({"mm_"+s.lower():int(state==s) for s in MM_STATES})
+        features["mm_range_unknown"]=int(state not in MM_STATES)
         labels={}
         for h in HORIZONS:
             if i+h>=len(rows): labels[h]=None; continue
