@@ -1,15 +1,34 @@
 """ML-02: versioned BTC H1 observation contract, read-only."""
 from datetime import timedelta
-from math import isfinite
+from math import isfinite, sqrt
+from bisect import bisect_right
 from services.mm.ml_training_inputs import FEATURE_COLUMNS
 from services.mm.ml_data_contract import adx,validate_feature_columns
 
 VERSION="btc_ml_dataset_v1"
 HORIZONS=(1,4,12,24,48)
 PRICE_COLUMNS=("return_1h","return_4h","return_24h","range_pct","volume","adx")
-COLUMNS=PRICE_COLUMNS+FEATURE_COLUMNS
+TECH_COLUMNS=("rsi14","ema12_distance","ema26_distance","atr14_pct","bb_z20")
+MTF_COLUMNS=tuple(f"{tf.lower()}_{k}" for tf in ("H4","D1","W1") for k in ("return_1","range_pct","rsi14"))
+COLUMNS=PRICE_COLUMNS+FEATURE_COLUMNS+TECH_COLUMNS+MTF_COLUMNS
 
-def build_dataset(bars,scores,as_of):
+def technical(rows):
+    closes=[float(r["close"]) for r in rows]
+    p=closes[-1]
+    def ema(n):
+        if len(closes)<n: return None
+        v=sum(closes[:n])/n
+        for x in closes[n:]: v+=(x-v)*2/(n+1)
+        return p/v-1
+    changes=[b-a for a,b in zip(closes,closes[1:])][-14:]
+    gain=sum(max(x,0) for x in changes); loss=sum(max(-x,0) for x in changes)
+    rsi=(100*gain/(gain+loss) if gain+loss else 50) if len(changes)==14 else None
+    tr=[max(float(b["high"])-float(b["low"]),abs(float(b["high"])-float(a["close"])),abs(float(b["low"])-float(a["close"]))) for a,b in zip(rows,rows[1:])][-14:]
+    window=closes[-20:]; mean=sum(window)/len(window); sd=sqrt(sum((x-mean)**2 for x in window)/len(window))
+    return dict(rsi14=rsi,ema12_distance=ema(12),ema26_distance=ema(26),atr14_pct=sum(tr)/14/p if len(tr)==14 else None,bb_z20=(p-mean)/sd if len(window)==20 and sd else None)
+
+
+def build_dataset(bars,scores,as_of,mtf=None):
     validate_feature_columns(COLUMNS)
     rows=sorted((r for r in bars if r["ts"]+timedelta(hours=1)<=as_of
                  and (r.get("meta_json") or {}).get("candle_confirmed") is not False),key=lambda r:r["ts"])
@@ -17,6 +36,10 @@ def build_dataset(bars,scores,as_of):
         raise ValueError("Non-contiguous H1 history")
     by_ts={r["event_ts"]:r for r in scores}
     if len(by_ts)!=len(scores): raise ValueError("Duplicate score timestamps")
+    higher={}
+    for tf,hours in (("H4",4),("D1",24),("W1",168)):
+        history=sorted((r for r in (mtf or {}).get(tf,[]) if (r.get("meta_json") or {}).get("candle_confirmed") is not False),key=lambda r:r["ts"])
+        higher[tf]=(history,[r["ts"]+timedelta(hours=hours) for r in history])
     observations=[]
     for i,r in enumerate(rows):
         cutoff=r["ts"]+timedelta(hours=1)
@@ -29,6 +52,14 @@ def build_dataset(bars,scores,as_of):
         score=by_ts.get(r["ts"],{})
         if score and score["available_ts"]>cutoff: raise ValueError("Future score")
         features.update({k:score.get(k) for k in FEATURE_COLUMNS})
+        features.update(technical(rows[max(0,i-119):i+1]))
+        for tf,(history,ends) in higher.items():
+            j=bisect_right(ends,cutoff)-1
+            values=(None,None,None)
+            if j>=0:
+                bar=history[j]; close=float(bar["close"])
+                values=(close/float(history[j-1]["close"])-1 if j>0 else None,(float(bar["high"])-float(bar["low"]))/close,technical(history[max(0,j-119):j+1])["rsi14"])
+            features.update({f"{tf.lower()}_{k}":v for k,v in zip(("return_1","range_pct","rsi14"),values)})
         labels={}
         for h in HORIZONS:
             if i+h>=len(rows): labels[h]=None; continue
