@@ -5,7 +5,8 @@ from math import isfinite
 TF = {"H1": 1, "H4": 4, "D1": 24, "W1": 168}
 
 def closed_context(rows, tf, as_of):
-    return [r for r in rows if r["ts"] + timedelta(hours=TF[tf]) <= as_of]
+    return [r for r in rows if r["ts"] + timedelta(hours=TF[tf]) <= as_of
+            and (r.get("meta_json") or {}).get("candle_confirmed") is not False]
 
 def derivative_asof(value, observed_at, as_of, max_age=timedelta(hours=1)):
     """Require actual observation timestamp, not scheduled funding settlement."""
@@ -61,6 +62,29 @@ def research_features(rows, as_of):
             break
     return {"adx":adx(bars), **metrics, "deriv_score":None, "action_score":None}
 
+# Legacy outcome-trained scores are not admissible until independently
+# reconstructed and validated. Never silently substitute a new score.
+RESEARCH_CONTRACT_VERSION = "ml_causal_v1"
+QUARANTINED_FEATURES = frozenset({
+    "deriv_score", "action_score", "action_long_score", "action_short_score",
+    "bias", "entry_score", "edge_score"
+})
+
+def validate_feature_columns(columns):
+    forbidden = QUARANTINED_FEATURES.intersection(columns)
+    if forbidden:
+        raise ValueError("Unverified legacy features: " + ", ".join(sorted(forbidden)))
+
+def research_quality(rows, as_of):
+    bars=closed_context(rows,"H1",as_of)
+    return {"contract":RESEARCH_CONTRACT_VERSION,
+            "legacy_confirmation_unknown":sum(
+                (r.get("meta_json") or {}).get("candle_confirmed") is None for r in bars),
+            "confirmed":sum(
+                (r.get("meta_json") or {}).get("candle_confirmed") is True for r in bars),
+            "quarantined":sorted(QUARANTINED_FEATURES)}
+
+
 def observed_metrics(meta, as_of, max_age=timedelta(hours=2)):
     """Use collection time AND exchange OI timestamp; funding time is settlement."""
     from datetime import datetime, timezone
@@ -94,3 +118,30 @@ def load_research_features(conn, as_of):
         FROM mm_snapshots WHERE symbol='BTC-USDT' AND tf='H1'
         AND ts <= %s - interval '1 hour' ORDER BY ts""",(as_of,)).fetchall()
     return research_features(rows,as_of)
+
+def causal_derivative_features(rows, as_of):
+    """Outcome-independent replacement inputs; preserve original scores separately."""
+    bars=sorted(closed_context(rows,"H1",as_of),key=lambda r:r["ts"])
+    def latest(cutoff):
+        candidates=sorted((r.get("meta_json") or {} for r in bars
+                           if r["ts"]+timedelta(hours=1)<=cutoff),
+                          key=_collection_order,reverse=True)
+        for meta in candidates:
+            v=observed_metrics(meta,cutoff)
+            if v["open_interest"] is not None:
+                return v["open_interest"]
+        return None
+    oi=latest(as_of)
+    prev=latest(as_of-timedelta(hours=1))
+    return {"oi_delta":oi-prev if oi is not None and prev is not None else None,
+            "oi_change_pct":100*(oi/prev-1) if oi is not None and prev and prev>0 else None}
+
+def archived_live_scores(conn, as_of):
+    """Archive-only original scores, with actual availability; never use replay rows."""
+    return conn.execute("""SELECT f.event_ts,f.available_ts,f.feature_set_version,
+        f.deriv_score,f.action_long_score,f.action_short_score,f.bias
+        FROM mm_features f JOIN mm_snapshots s ON s.id=f.snapshot_id
+        WHERE s.symbol='BTC-USDT' AND s.tf='H1' AND f.origin='live'
+        AND f.feature_set_version='market_context_v7'
+        AND f.available_ts<=%s AND f.bar_closed_at<=%s
+        ORDER BY f.event_ts DESC,f.available_ts DESC LIMIT 1""",(as_of,as_of)).fetchone()
