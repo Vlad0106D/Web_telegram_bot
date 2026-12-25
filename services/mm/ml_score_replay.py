@@ -41,8 +41,10 @@ def reconstruct_scores(rows, as_of, context=None):
             zones=active,events=events,deriv_note="ML causal replay",deriv_score=score)
         if context is not None:
             from services.mm.validation_replay import enrich_historical_action
-            enrich_historical_action(scenario,context)
-        result.append({"event_ts":r["ts"],"available_ts":cutoff,"ml_deriv_score":score,
+            causal_context=dict(context)
+            causal_context["events"]={tf:[e for e in events if e.get("created_at") is not None and e["created_at"]<=cutoff] for tf,events in context["events"].items()}
+            enrich_historical_action(scenario,causal_context)
+        result.append({"event_ts":r["ts"],"available_ts":cutoff,"ml_deriv_score":score,"funding_rate":funding,"open_interest":oi,"oi_delta":delta,
             "ml_action_long_score":scenario.action_long_score if context is not None else None,
             "ml_action_short_score":scenario.action_short_score if context is not None else None})
     return result
@@ -52,4 +54,8 @@ def load_reconstructed_scores(conn, as_of):
     rows=conn.execute("""SELECT ts,open,high,low,close,meta_json FROM mm_snapshots
         WHERE symbol='BTC-USDT' AND tf='H1' AND ts<=%s-interval '1 hour'
         ORDER BY ts""",(as_of,)).fetchall()
-    return reconstruct_scores(rows,as_of,_load_replay_context(conn))
+    context=_load_replay_context(conn)
+    stamps={r["id"]:r["created_at"] for r in conn.execute("SELECT id,created_at FROM mm_market_events WHERE symbol=\x27BTC-USDT\x27").fetchall()}
+    for events in context["events"].values():
+        for event in events: event["created_at"]=stamps.get(event["id"])
+    return reconstruct_scores(rows,as_of,context)
