@@ -45,6 +45,7 @@ def reconstruct_scores(rows, as_of, context=None):
             causal_context["events"]={tf:[e for e in events if e.get("created_at") is not None and e["created_at"]<=cutoff] for tf,events in context["events"].items()}
             enrich_historical_action(scenario,causal_context)
         result.append({"event_ts":r["ts"],"available_ts":cutoff,"ml_deriv_score":score,"funding_rate":funding,"open_interest":oi,"oi_delta":delta,
+            "mm_action_event":scenario.action_event if context is not None else None,
             "mm_range_state":(context.get("ranges",{}).get("H1",{}).get(r["ts"]) or {}).get("state") if context is not None else None,
             "ml_action_long_score":scenario.action_long_score if context is not None else None,
             "ml_action_short_score":scenario.action_short_score if context is not None else None})
