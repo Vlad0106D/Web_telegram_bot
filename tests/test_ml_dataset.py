@@ -25,3 +25,10 @@ def test_future_score_rejected():
     rows=history()
     with pytest.raises(ValueError,match="Future score"):
         build_dataset(rows,[dict(event_ts=rows[0]["ts"],available_ts=rows[1]["ts"]+timedelta(hours=1))],rows[-1]["ts"]+timedelta(hours=1))
+
+def test_closed_mtf_and_ambiguous_execution():
+    from services.mm.ml_dataset import execution_label
+    rows=history()
+    cutoff=rows[0]["ts"]+timedelta(hours=1)
+    assert build_dataset(rows,[],cutoff,{"H4":rows})[0]["features"]["h4_range_pct"] is None
+    assert execution_label([dict(open=100,high=103,low=98,close=101)],1,1)=={"status":"ambiguous_sl","r":-1.0}
